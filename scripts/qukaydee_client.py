@@ -60,7 +60,7 @@ class QuKayDeeClient:
             print(f"[ERRO QuKayDee-Alice] Falha ao obter chaves: {e}")
             if 'response' in locals() and response is not None:
                 print(f"Detalhe: {response.text}")
-            sys.exit(1)
+            raise
 
     def get_dec_key(self, peer_sae_id, key_id):
         """
@@ -96,4 +96,4 @@ class QuKayDeeClient:
             print(f"[ERRO QuKayDee-Bob] Falha ao recuperar chave {key_id}: {e}")
             if 'response' in locals() and response is not None:
                 print(f"Detalhe: {response.text}")
-            sys.exit(1)
+            raise

@@ -62,7 +62,7 @@ services:
         ipv4_address: 192.168.100.40
     volumes:
       - ./scripts:/scripts
-    entrypoint: ["python3", "/scripts/sdn_controller_multi_node.py"]
+    entrypoint: ["python3", "-u", "/scripts/sdn_controller_multi_node.py"]
 
 
 networks:

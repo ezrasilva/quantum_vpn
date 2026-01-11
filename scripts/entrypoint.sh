@@ -22,4 +22,28 @@ echo "[BOOT] Charon rodando (PID $CHARON_PID). Carregando configurações swanct
 sleep 1
 swanctl --load-all
 echo "[BOOT] Configurações carregadas. Iniciando Agente VPN..."
-python3 /scripts/vpn_agent.py
+
+# Mantém o container rodando mesmo se o Python falhar
+python3 /scripts/vpn_agent.py &
+AGENT_PID=$!
+
+# Mantém o container vivo e monitora os processos
+while true; do
+    # Verifica se o Charon ainda está rodando
+    if ! kill -0 $CHARON_PID > /dev/null 2>&1; then
+        echo "[ERRO] Charon morreu! Reiniciando..."
+        /usr/lib/ipsec/charon --debug-ike 2 --debug-knl 2 --debug-cfg 2 &
+        CHARON_PID=$!
+        sleep 2
+        swanctl --load-all
+    fi
+    
+    # Verifica se o agente ainda está rodando
+    if ! kill -0 $AGENT_PID > /dev/null 2>&1; then
+        echo "[AVISO] Agente VPN morreu! Reiniciando..."
+        python3 /scripts/vpn_agent.py &
+        AGENT_PID=$!
+    fi
+    
+    sleep 10
+done

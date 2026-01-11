@@ -240,10 +240,10 @@ def request_qkd_key(kme_url, peer_sae_id, cert_tuple=None, size=32):
         return qkd_key
         
     except Exception as e:
-        logger.error(f"ERRO ao obter QKD: {e}")
+        logger.debug(f"KME {kme_url} indisponível para {peer_sae_id}: {e}")
         raise
 
-def generate_hybrid_key(conn_name, node1, node2, kme_urls, certs):
+def generate_hybrid_key(conn_name, node1, node2, kme_urls, certs, node_to_sae=None):
     """
     Gera uma chave híbrida combinando QKD + PQC usando HKDF.
     
@@ -256,6 +256,7 @@ def generate_hybrid_key(conn_name, node1, node2, kme_urls, certs):
         node1, node2: Nomes dos nós
         kme_urls: Dicionário com URLs dos KMEs {node: url}
         certs: Dicionário com certificados {node: (cert_path, key_path)}
+        node_to_sae: Mapeamento de nomes de nós para SAE IDs
     """
     try:
         logger.info(f"[{conn_name}] Gerando chave híbrida (QKD+PQC)...")
@@ -265,8 +266,10 @@ def generate_hybrid_key(conn_name, node1, node2, kme_urls, certs):
         try:
             kme_url = kme_urls.get(node1)
             cert = certs.get(node1)
+            # Converter nome do nó para SAE ID
+            peer_sae_id = node_to_sae.get(node2, node2) if node_to_sae else node2
             if kme_url and cert:
-                qkd_key = request_qkd_key(kme_url, node2, cert)
+                qkd_key = request_qkd_key(kme_url, peer_sae_id, cert)
                 logger.info(f"  [QKD] Chave obtida com sucesso")
         except Exception as e:
             logger.warning(f"  [QKD] Falha: {e}. Usando fallback PQC puro.")
@@ -311,6 +314,14 @@ def main():
         'dave': (f"{CERT_DIR}/sae-4.crt", f"{CERT_DIR}/sae-4.key")
     }
     
+    # Mapeamento de nodes para SAE IDs (usado pelo QuKayDee)
+    node_to_sae = {
+        'alice': 'sae-1',
+        'bob': 'sae-2',
+        'carol': 'sae-3',
+        'dave': 'sae-4'
+    }
+    
     cycle = 0
     
     while True:
@@ -329,7 +340,7 @@ def main():
             logger.info(f"\n[{conn_name}] Processando conexão {node1} <-> {node2}...")
             
             # Gerar chave híbrida (QKD + PQC com fallback)
-            final_key = generate_hybrid_key(conn_name, node1, node2, kme_urls, certs)
+            final_key = generate_hybrid_key(conn_name, node1, node2, kme_urls, certs, node_to_sae)
             
             # Injetar chaves em ambos os nós
             logger.info(f"  -> Injetando chave em {node1} (para {node2})")
