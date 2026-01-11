@@ -168,9 +168,8 @@ def register_agent_public_key(url):
 
 
 def push_key(url, owner, key_bytes):
-    
-    if url not in AGENT_PUBLIC_KEYS:
-        register_agent_public_key(url)
+    # Sempre atualizar a chave pública KEM do agente antes de enviar
+    register_agent_public_key(url)
     
     payload = {
         "key_id": owner, 

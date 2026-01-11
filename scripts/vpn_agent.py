@@ -18,7 +18,7 @@ KEM_ALGO = "ML-KEM-768"
 PUB_KEY_PATH = "/scripts/orchestrator_auth.pub"
 MAX_MESSAGE_AGE_SECONDS = 30
 
-logging.basicConfig(level=logging.INFO, format='[AGENT] %(asctime)s - %(message)s')
+logging.basicConfig(level=logging.DEBUG, format='[AGENT] %(asctime)s - %(message)s')
 logger = logging.getLogger("VPN-Agent")
 
 
@@ -62,17 +62,22 @@ def decrypt_payload(encrypted_bytes, kem_ciphertext_b64):
             logger.warning("KEM não disponível. Assumindo payload não criptografado.")
             return encrypted_bytes
         
+        logger.debug(f"Tentando descriptografar payload. Len: {len(encrypted_bytes)}")
         kem_ciphertext = base64.b64decode(kem_ciphertext_b64)
+        logger.debug(f"KEM ciphertext decodificado. Len: {len(kem_ciphertext)}")
         
         with oqs.KeyEncapsulation(KEM_ALGO, secret_key=KEM_SECRET_KEY) as kem_server:
             shared_secret = kem_server.decap_secret(kem_ciphertext)
-            
+            logger.debug(f"Shared secret obtido. Len: {len(shared_secret)}")
             
             key = sha256(shared_secret).digest()
             decrypted = bytes(a ^ b for a, b in zip(encrypted_bytes, (key * ((len(encrypted_bytes) // 32) + 1))[:len(encrypted_bytes)]))
+            logger.debug(f"Payload descriptografado. Primeiros 50 bytes: {decrypted[:50]}")
             return decrypted
     except Exception as e:
         logger.error(f"Erro na descriptografia KEM: {e}")
+        import traceback
+        traceback.print_exc()
         return None
 
 def check_replay_protection(payload_dict):
@@ -142,7 +147,9 @@ def authenticate_and_decrypt():
         # 4. Parsear JSON
         try:
             payload_dict = json.loads(payload_bytes.decode('utf-8'))
-        except:
+        except Exception as e:
+            logger.error(f"Erro ao parsear JSON. Encrypted: {request.headers.get('X-KEM-Encrypted')}, Payload bytes len: {len(payload_bytes)}, Error: {e}")
+            logger.error(f"Primeiros 100 bytes: {payload_bytes[:100]}")
             return jsonify({"error": "JSON inválido"}), 400
         
         # 5. Verificar proteção contra replay
