@@ -3,6 +3,7 @@ import json
 import sys
 import os
 import base64
+import time
 import urllib3
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -19,6 +20,7 @@ class QuKayDeeClient:
     def get_enc_key(self, peer_sae_id, number=1):
         """
         Alice pede chaves para falar com o Bob (POST /enc_keys)
+        Retorna: dict com keys, status_code, response_time_ms, success
         """
         url = f"{self.base_url}/api/v1/keys/{peer_sae_id}/enc_keys"
         
@@ -26,7 +28,16 @@ class QuKayDeeClient:
             "number": number,
             "size": 256
         }
-
+        
+        result = {
+            'keys': [],
+            'status_code': 0,
+            'response_time_ms': 0,
+            'success': False,
+            'error': None
+        }
+        
+        start_time = time.time()
         try:
             response = requests.post(
                 url, 
@@ -35,6 +46,9 @@ class QuKayDeeClient:
                 verify=self.verify,
                 timeout=10
             )
+            result['response_time_ms'] = (time.time() - start_time) * 1000
+            result['status_code'] = response.status_code
+            
             response.raise_for_status()
             
             data = response.json()
@@ -42,9 +56,7 @@ class QuKayDeeClient:
             
             clean_keys = []
             for k in keys_list:
-                
                 k_id = k.get('key_ID') or k.get('key_id')
-                
                 k_val_b64 = k['key']
                 k_val_bytes = base64.b64decode(k_val_b64)
                 
@@ -53,14 +65,18 @@ class QuKayDeeClient:
                     'key': k_val_bytes
                 })
             
-            print(f"   [QuKayDee] Recebidas {len(clean_keys)} chaves com sucesso.")
-            return clean_keys
+            result['keys'] = clean_keys
+            result['success'] = True
+            print(f"   [QuKayDee] Recebidas {len(clean_keys)} chaves (HTTP {result['status_code']}, {result['response_time_ms']:.1f}ms)")
+            return result
 
         except Exception as e:
-            print(f"[ERRO QuKayDee-Alice] Falha ao obter chaves: {e}")
+            result['response_time_ms'] = (time.time() - start_time) * 1000
             if 'response' in locals() and response is not None:
-                print(f"Detalhe: {response.text}")
-            raise
+                result['status_code'] = response.status_code
+            result['error'] = str(e)
+            print(f"[ERRO QuKayDee] Falha ao obter chaves: {e} (HTTP {result['status_code']})")
+            return result
 
     def get_dec_key(self, peer_sae_id, key_id):
         """

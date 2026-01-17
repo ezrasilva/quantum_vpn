@@ -10,6 +10,7 @@ RUN apt-get update && apt-get install -y \
     libcharon-extra-plugins \
     iproute2 \
     iputils-ping \
+    iperf3 \
     kmod \
     nano \
     python3 \

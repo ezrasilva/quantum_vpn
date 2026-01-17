@@ -8,6 +8,10 @@ import hmac
 import hashlib
 import json
 import base64
+import csv
+import threading
+import csv  # Import necessário para métricas
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # Tenta importar liboqs
 try:
@@ -62,6 +66,44 @@ CONNECTIONS = {
         'initiator': 'carol'
     }
 }
+
+# --- CONFIGURAÇÕES DE MÉTRICAS (ADICIONADO) ---
+METRICS_FILE = "/scripts/experiment_metrics.csv"
+
+# Lock para thread-safety
+METRICS_LOCK = threading.Lock()
+
+def init_metrics():
+    """Inicializa o CSV com cabeçalhos - Métricas focadas para artigo acadêmico"""
+    try:
+        with open(METRICS_FILE, mode='w', newline='') as f:
+            writer = csv.writer(f)
+            # Métricas focadas:
+            # 1. KEY_AVAILABILITY - Status HTTP da API ETSI (sucesso/falha)
+            # 2. HYBRIDIZATION_OVERHEAD - QKD_FETCH + PQC_GEN + HKDF_MIX
+            # 3. E2E_REKEY_LATENCY - Tempo total do ciclo de rekeying
+            # 4. Timestamps para correlação com iperf3 (jitter/throughput)
+            writer.writerow([
+                "timestamp", "cycle", "connection", "event_type", 
+                "value_ms", "status_code", "details"
+            ])
+        print(f"[METRICS] Arquivo {METRICS_FILE} criado (métricas focadas para artigo)")
+    except Exception as e:
+        print(f"[METRICS] Erro ao criar arquivo CSV: {e}")
+
+def log_metric(cycle, conn, event, value_ms, status_code=0, details=""):
+    """Escreve uma linha de métrica no CSV (thread-safe) usando timestamp absoluto"""
+    try:
+        timestamp = time.time()  # Timestamp Unix absoluto
+        with METRICS_LOCK:  # Protege contra race condition
+            with open(METRICS_FILE, mode='a', newline='') as f:
+                writer = csv.writer(f)
+                writer.writerow([
+                    f"{timestamp:.6f}", cycle, conn, event, 
+                    f"{value_ms:.4f}", status_code, details
+                ])
+    except Exception as e:
+        print(f"[METRICS] Erro ao salvar métrica: {e}")
 
 logging.basicConfig(level=logging.INFO, format='[SDN-Multi] %(asctime)s - %(message)s')
 logger = logging.getLogger("SDN-Multi")
@@ -197,7 +239,7 @@ def initiate_tunnel(url, child_name):
 
 
 def generate_pqc_key(algo=PQC_ALGO):
-    """Gera um segredo usando PQC (ML-KEM-768)"""
+    """Gera um segredo usando PQC (ML-KEM-768) e retorna (chave, tempo_ms)"""
     try:
         if not HAS_OQS:
             logger.critical("ERRO CRÍTICO: liboqs não disponível. Impossível gerar chaves PQC.")
@@ -207,10 +249,12 @@ def generate_pqc_key(algo=PQC_ALGO):
         with oqs.KeyEncapsulation(algo) as kem:
             pk = kem.generate_keypair()
             ct, shared_secret = kem.encap_secret(pk)
+        
+        # Calcula tempo decorrido
         elapsed = (time.time() - start) * 1000
         
-        logger.debug(f"  PQC {algo} gerado: {elapsed:.2f}ms")
-        return shared_secret[:32]  # Truncar para 256 bits
+        # logger.debug(f"  PQC {algo} gerado: {elapsed:.2f}ms")
+        return shared_secret[:32], elapsed # Truncar para 256 bits
     except Exception as e:
         logger.critical(f"ERRO CRÍTICO no PQC: {e}. Sistema não pode operar sem PQC.")
         exit(1)
@@ -218,84 +262,144 @@ def generate_pqc_key(algo=PQC_ALGO):
 def request_qkd_key(kme_url, peer_sae_id, cert_tuple=None, size=32):
     """
     Requisita uma chave QKD do KME (Key Management Entity).
-    Levanta exceção se falhar - sem fallback para RNG.
+    Retorna dict: {key, time_ms, status_code, success, error}
     """
+    result = {
+        'key': None,
+        'time_ms': 0,
+        'status_code': 0,
+        'success': False,
+        'error': None
+    }
+    
     try:
         if not os.path.exists(CERT_DIR):
-            logger.warning(f"Diretório de certificados {CERT_DIR} não encontrado.")
-            raise FileNotFoundError(f"Certificados não encontrados em {CERT_DIR}")
+            result['error'] = "cert_dir_not_found"
+            return result
         
         if not cert_tuple:
-            raise ValueError("Certificados não configurados para QuKayDee")
+            result['error'] = "no_cert_configured"
+            return result
         
         client = QuKayDeeClient(kme_url, cert_tuple[0], cert_tuple[1], CA_CERT)
         
-        start = time.time()
-        batch = client.get_enc_key(peer_sae_id, number=1)
-        elapsed = (time.time() - start) * 1000
+        # Chamar API ETSI 014 e obter resultado com status HTTP
+        api_result = client.get_enc_key(peer_sae_id, number=1)
         
-        qkd_key = batch[0]['key'][:size]
-        logger.info(f"  QKD {peer_sae_id}: {elapsed:.2f}ms")
-        return qkd_key
+        result['time_ms'] = api_result['response_time_ms']
+        result['status_code'] = api_result['status_code']
+        result['success'] = api_result['success']
+        result['error'] = api_result['error']
+        
+        if api_result['success'] and api_result['keys']:
+            result['key'] = api_result['keys'][0]['key'][:size]
+        
+        return result
         
     except Exception as e:
-        logger.debug(f"KME {kme_url} indisponível para {peer_sae_id}: {e}")
-        raise
+        result['error'] = str(e)
+        return result
 
-def generate_hybrid_key(conn_name, node1, node2, kme_urls, certs, node_to_sae=None):
+def generate_hybrid_key(cycle, conn_name, node1, node2, kme_urls, certs, node_to_sae=None):
     """
     Gera uma chave híbrida combinando QKD + PQC usando HKDF.
-    
-    Hierarquia:
-    1. Tenta obter QKD do KME (obrigatório)
-    2. Se QKD falhar, usa PQC puro (nunca RNG clássico)
-    
-    Args:
-        conn_name: Nome da conexão (alice-bob, carol-dave)
-        node1, node2: Nomes dos nós
-        kme_urls: Dicionário com URLs dos KMEs {node: url}
-        certs: Dicionário com certificados {node: (cert_path, key_path)}
-        node_to_sae: Mapeamento de nomes de nós para SAE IDs
+    COLETA MÉTRICAS FOCADAS: KEY_AVAILABILITY e HYBRIDIZATION_OVERHEAD
     """
     try:
         logger.info(f"[{conn_name}] Gerando chave híbrida (QKD+PQC)...")
         
-      
+        # ============================================================
+        # MÉTRICA 1: KEY_AVAILABILITY (Status HTTP da API ETSI 014)
+        # ============================================================
         qkd_key = None
-        try:
-            kme_url = kme_urls.get(node1)
-            cert = certs.get(node1)
-            # Converter nome do nó para SAE ID
-            peer_sae_id = node_to_sae.get(node2, node2) if node_to_sae else node2
-            if kme_url and cert:
-                qkd_key = request_qkd_key(kme_url, peer_sae_id, cert)
-                logger.info(f"  [QKD] Chave obtida com sucesso")
-        except Exception as e:
-            logger.warning(f"  [QKD] Falha: {e}. Usando fallback PQC puro.")
-            qkd_key = None
+        qkd_time = 0
+        qkd_status = 0
         
-       
-        pqc_secret = generate_pqc_key(PQC_ALGO)
-        logger.info(f"  [PQC] {PQC_ALGO} gerado")
+        kme_url = kme_urls.get(node1)
+        cert = certs.get(node1)
+        peer_sae_id = node_to_sae.get(node2, node2) if node_to_sae else node2
         
-       
+        if kme_url and cert:
+            qkd_result = request_qkd_key(kme_url, peer_sae_id, cert)
+            qkd_time = qkd_result['time_ms']
+            qkd_status = qkd_result['status_code']
+            qkd_key = qkd_result['key']
+            
+            # LOG: KEY_AVAILABILITY - 1=disponível, 0=indisponível
+            availability = 1 if qkd_result['success'] else 0
+            log_metric(cycle, conn_name, "KEY_AVAILABILITY", availability, 
+                      qkd_status, f"qkd_fetch_ms={qkd_time:.2f}")
+            
+            if qkd_result['success']:
+                logger.info(f"  [QKD] Chave disponível (HTTP {qkd_status}, {qkd_time:.2f}ms)")
+            else:
+                logger.warning(f"  [QKD] Chave INDISPONÍVEL (HTTP {qkd_status}): {qkd_result['error']}")
+        
+        # ============================================================
+        # MÉTRICA 2: HYBRIDIZATION_OVERHEAD (QKD + PQC + HKDF)
+        # ============================================================
+        
+        # 2a. QKD_FETCH (já medido acima)
+        log_metric(cycle, conn_name, "QKD_FETCH", qkd_time, qkd_status, 
+                  "success" if qkd_key else f"failed:{qkd_result.get('error', 'unknown')}")
+        
+        # 2b. PQC_GEN (ML-KEM-768)
+        pqc_secret, pqc_time = generate_pqc_key(PQC_ALGO)
+        logger.info(f"  [PQC] {PQC_ALGO} gerado ({pqc_time:.2f}ms)")
+        log_metric(cycle, conn_name, "PQC_GEN", pqc_time, 200, PQC_ALGO)
+        
+        # 2c. HKDF_MIX
+        start_mix = time.time()
         if qkd_key:
             final_key = mix_keys(pqc_secret, qkd_key)
+            mix_status = "hybrid_qkd_pqc"
             logger.info(f"  ✓ Chave Final: PQC({PQC_ALGO}) + QKD + HKDF-SHA256")
         else:
-            final_key = mix_keys(pqc_secret, b'\x00' * 32)  # Mix com zero para manter HKDF
+            final_key = mix_keys(pqc_secret, b'\x00' * 32)
+            mix_status = "fallback_pqc_only"
             logger.warning(f"  ✓ Chave Final: PQC({PQC_ALGO}) PURO (QKD indisponível)")
+        
+        mix_time = (time.time() - start_mix) * 1000
+        log_metric(cycle, conn_name, "HKDF_MIX", mix_time, 200, mix_status)
+
+        # 2d. TOTAL HYBRIDIZATION_OVERHEAD
+        total_hybrid_time = qkd_time + pqc_time + mix_time
+        log_metric(cycle, conn_name, "HYBRIDIZATION_OVERHEAD", total_hybrid_time, 
+                  qkd_status, f"qkd={qkd_time:.2f}|pqc={pqc_time:.2f}|hkdf={mix_time:.2f}|mode={mix_status}")
         
         return final_key
         
     except Exception as e:
         logger.critical(f"ERRO ao gerar chave híbrida: {e}")
+        log_metric(cycle, conn_name, "HYBRIDIZATION_OVERHEAD", 0, 500, f"critical_error:{e}")
         exit(1)
+
+def process_connection_keys(cycle, conn_name, conn_info, kme_urls, certs, node_to_sae):
+    """
+    Gera chave híbrida para uma conexão (executado em paralelo).
+    Retorna (conn_name, final_key) ou (conn_name, None) em caso de erro.
+    """
+    try:
+        node1, node2 = conn_info['nodes']
+        logger.info(f"\n[{conn_name}] Processando conexão {node1} <-> {node2}...")
+        
+        # Gerar chave híbrida (QKD + PQC com fallback) e coletar métricas internas
+        final_key = generate_hybrid_key(cycle, conn_name, node1, node2, kme_urls, certs, node_to_sae)
+        return conn_name, final_key
+    except Exception as e:
+        logger.error(f"[{conn_name}] Erro ao gerar chave: {e}")
+        return conn_name, None
+
 
 def main():
     logger.info(f"SDN Seguro Multi-Nós Iniciado (Autenticado via {AUTH_ALGO})")
+    
+    # INICIALIZA MÉTRICAS
+    init_metrics()
+    
     logger.info(f"Gerenciando {len(CONNECTIONS)} conexões: {list(CONNECTIONS.keys())}")
     logger.info(f"MODO: QKD + PQC Obrigatório (PQC:{PQC_ALGO})")
+    logger.info(f"MODO PARALELO: Requisições QKD executadas simultaneamente")
     
     
     kme_urls = {
@@ -329,6 +433,41 @@ def main():
         logger.info(f"--- Ciclo {cycle} ---")
         logger.info(f"{'='*60}")
         
+        # FASE 1: GERAR TODAS AS CHAVES EM PARALELO
+        logger.info(f"\n[PARALELO] Gerando chaves híbridas para {len(CONNECTIONS)} conexões...")
+        connection_keys = {}
+        
+        with ThreadPoolExecutor(max_workers=len(CONNECTIONS)) as executor:
+            # Submeter todas as tarefas de geração de chave
+            future_to_conn = {
+                executor.submit(
+                    process_connection_keys,
+                    cycle, conn_name, conn_info,
+                    kme_urls, certs, node_to_sae
+                ): conn_name
+                for conn_name, conn_info in CONNECTIONS.items()
+            }
+            
+            # Coletar resultados conforme ficam prontos
+            for future in as_completed(future_to_conn):
+                conn_name = future_to_conn[future]
+                try:
+                    result_conn_name, final_key = future.result()
+                    connection_keys[result_conn_name] = final_key
+                    if final_key:
+                        logger.info(f"  ✓ [{result_conn_name}] Chave híbrida gerada")
+                    else:
+                        logger.error(f"  ✗ [{result_conn_name}] Falha na geração da chave")
+                except Exception as e:
+                    logger.error(f"  ✗ [{conn_name}] Exceção na thread: {e}")
+                    connection_keys[conn_name] = None
+        
+        logger.info(f"\n[PARALELO] Todas as chaves geradas. Iniciando injeção sequencial...\n")
+        
+        # FASE 2: INJETAR CHAVES E CONFIGURAR TÚNEIS SEQUENCIALMENTE
+        # ============================================================
+        # MÉTRICA 3: E2E_REKEY_LATENCY (Tempo total do ciclo de rekeying)
+        # ============================================================
         for conn_name, conn_info in CONNECTIONS.items():
             node1, node2 = conn_info['nodes']
             url1, url2 = conn_info['urls']
@@ -336,34 +475,62 @@ def main():
             child_name = conn_info['child_name']
             initiator = conn_info['initiator']
             
-            logger.info(f"\n[{conn_name}] Processando conexão {node1} <-> {node2}...")
+            final_key = connection_keys.get(conn_name)
             
-            # Gerar chave híbrida (QKD + PQC com fallback)
-            final_key = generate_hybrid_key(conn_name, node1, node2, kme_urls, certs, node_to_sae)
+            if not final_key:
+                logger.error(f"[{conn_name}] Pulando: chave não disponível")
+                log_metric(cycle, conn_name, "E2E_REKEY_LATENCY", 0, 500, "no_key_generated")
+                continue
+            
+            # INÍCIO da medição E2E (desde decisão de trocar chave)
+            e2e_start = time.time()
             
             # Injetar chaves em ambos os nós
-            logger.info(f"  -> Injetando chave em {node1} (para {node2})")
+            logger.info(f"[{conn_name}] -> Injetando chave em {node1} (para {node2})")
+            t0 = time.time()
             ok1 = push_key(url1, node2, final_key)
+            push1_time = (time.time() - t0) * 1000
+            log_metric(cycle, conn_name, "PUSH_KEY", push1_time, 200 if ok1 else 500, f"target={node1}")
             
-            logger.info(f"  -> Injetando chave em {node2} (para {node1})")
+            logger.info(f"[{conn_name}] -> Injetando chave em {node2} (para {node1})")
+            t0 = time.time()
             ok2 = push_key(url2, node1, final_key)
+            push2_time = (time.time() - t0) * 1000
+            log_metric(cycle, conn_name, "PUSH_KEY", push2_time, 200 if ok2 else 500, f"target={node2}")
             
             if ok1 and ok2:
                 # Determinar qual URL deve iniciar o túnel
                 initiator_url = url1 if initiator == node1 else url2
                 
                 if cycle > 1:
-                    logger.info(f"  -> Rotacionando túnel {ike_name}...")
+                    logger.info(f"[{conn_name}] -> Rotacionando túnel {ike_name}...")
                     terminate_tunnel(initiator_url, ike_name)
                     time.sleep(2)
                 
-                logger.info(f"  -> Iniciando túnel a partir de {initiator}...")
-                if initiate_tunnel(initiator_url, child_name):
+                logger.info(f"[{conn_name}] -> Iniciando túnel a partir de {initiator}...")
+                
+                # Medir tempo de subida do túnel
+                t_start_tunnel = time.time()
+                success = initiate_tunnel(initiator_url, child_name)
+                tunnel_time = (time.time() - t_start_tunnel) * 1000
+                
+                # FIM da medição E2E (túnel confirmado)
+                e2e_total = (time.time() - e2e_start) * 1000
+                
+                if success:
                     logger.info(f"  ✓ SUCESSO: {conn_name} renovado e autenticado")
+                    log_metric(cycle, conn_name, "TUNNEL_ESTABLISH", tunnel_time, 200, "success")
+                    # MÉTRICA 3: E2E_REKEY_LATENCY completa
+                    log_metric(cycle, conn_name, "E2E_REKEY_LATENCY", e2e_total, 200, 
+                              f"push1={push1_time:.1f}|push2={push2_time:.1f}|tunnel={tunnel_time:.1f}")
                 else:
                     logger.error(f"  ✗ FALHA: Não foi possível subir {conn_name}")
+                    log_metric(cycle, conn_name, "TUNNEL_ESTABLISH", tunnel_time, 500, "failed")
+                    log_metric(cycle, conn_name, "E2E_REKEY_LATENCY", e2e_total, 500, "tunnel_failed")
             else:
+                e2e_total = (time.time() - e2e_start) * 1000
                 logger.error(f"  ✗ FALHA: Injeção de chaves rejeitada em {conn_name}")
+                log_metric(cycle, conn_name, "E2E_REKEY_LATENCY", e2e_total, 500, "injection_failed")
             
             time.sleep(1)  
         

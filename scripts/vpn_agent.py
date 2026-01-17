@@ -188,6 +188,7 @@ def get_public_key():
 @app.route('/inject-key', methods=['POST'])
 def inject_key():
     data = request.decrypted_json  
+    inject_start = time.time()
     try:
         session = get_vici_session()
         if not session: return jsonify({"error": "VICI off"}), 500
@@ -201,7 +202,13 @@ def inject_key():
             'data': bytes.fromhex(data['key_hex']),
             'owners': [data['key_id']]
         })
-        return jsonify({"status": "verified_and_injected"}), 200
+        inject_time_ms = (time.time() - inject_start) * 1000
+        logger.info(f"Chave injetada para {data['key_id']} em {inject_time_ms:.2f}ms")
+        return jsonify({
+            "status": "verified_and_injected",
+            "inject_time_ms": inject_time_ms,
+            "timestamp": time.time()
+        }), 200
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
