@@ -616,17 +616,81 @@ def plot_hybridization_overhead():
         for event in ['QKD_FETCH', 'PQC_GEN', 'HKDF_MIX']:
             vals = df[(df['connection'] == conn) & (df['event_type'] == event)]['value_ms'].values
             data[conn][event] = vals
+
+    # --- Determinar duração do experimento (segundos) para detectar valores impossíveis ---
+    # Primeiro tenta usar os dados de throughput (mais confiáveis para duração do teste)
+    test_duration_s = None
+    tp_data = load_json_data(THROUGHPUT_JSON)
+    session_tp = get_representative_session(tp_data) if tp_data else None
+    if session_tp and 'intervals' in session_tp and len(session_tp['intervals']) > 0:
+        # assume 'start' em cada intervalo é relativo ao início do teste
+        try:
+            max_interval = max(i['sum']['start'] for i in session_tp['intervals'])
+            test_duration_s = float(max_interval)
+        except Exception:
+            test_duration_s = None
+
+    # Fallback: usar range de elapsed_sec no CSV
+    if test_duration_s is None and 'elapsed_sec' in df.columns:
+        try:
+            test_duration_s = float(df['elapsed_sec'].max())
+        except Exception:
+            test_duration_s = None
+
+    # Define limite máximo plausível em ms. Se não souber a duração, usa 10s (10000ms)
+    if test_duration_s is not None and test_duration_s > 0:
+        max_allowed_ms = test_duration_s * 1000.0 * 1.1  # margem 10%
+    else:
+        max_allowed_ms = 10000.0
+
+    # Coletar anomalias (valores > max_allowed_ms) para inspeção
+    anomalies = []
+    for conn in connections:
+        for event in ['QKD_FETCH', 'PQC_GEN', 'HKDF_MIX']:
+            vals = data[conn][event]
+            if len(vals) == 0:
+                continue
+            # numpy array or list
+            import numpy as _np
+            arr = _np.array(vals, dtype=float)
+            bad_idx = _np.where(arr > max_allowed_ms)[0]
+            for i in bad_idx:
+                anomalies.append({'connection': conn, 'event': event, 'value_ms': float(arr[i])})
+
+    # Salva CSV de anomalias para investigação (se houver)
+    if anomalies:
+        import csv
+        out_csv = 'hybridization_anomalies.csv'
+        with open(out_csv, 'w', newline='') as cf:
+            writer = csv.DictWriter(cf, fieldnames=['connection', 'event', 'value_ms'])
+            writer.writeheader()
+            for r in anomalies:
+                writer.writerow(r)
+        print(f"   Aviso: {len(anomalies)} leituras anômalas detectadas. Salvo: {out_csv}")
     
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-    
-    # (a) Stacked Bar - Composição média
-    ax1 = axes[0]
+    # Apenas o gráfico (a): barras empilhadas
+    fig, ax1 = plt.subplots(figsize=(9, 6))
     x = np.arange(len(connections))
     width = 0.5
     
-    qkd_means = [np.mean(data[c]['QKD_FETCH']) if len(data[c]['QKD_FETCH']) > 0 else 0 for c in connections]
-    pqc_means = [np.mean(data[c]['PQC_GEN']) if len(data[c]['PQC_GEN']) > 0 else 0 for c in connections]
-    hkdf_means = [np.mean(data[c]['HKDF_MIX']) if len(data[c]['HKDF_MIX']) > 0 else 0 for c in connections]
+    # Calcula médias ignorando outliers impossíveis (> max_allowed_ms)
+    qkd_means = []
+    pqc_means = []
+    hkdf_means = []
+    for c in connections:
+        # converter para numpy arrays para filtro
+        q_arr = np.array(data[c]['QKD_FETCH'], dtype=float) if len(data[c]['QKD_FETCH']) > 0 else np.array([])
+        p_arr = np.array(data[c]['PQC_GEN'], dtype=float) if len(data[c]['PQC_GEN']) > 0 else np.array([])
+        h_arr = np.array(data[c]['HKDF_MIX'], dtype=float) if len(data[c]['HKDF_MIX']) > 0 else np.array([])
+
+        # Filtrar zeros/negativos e valores absurdos
+        q_f = q_arr[(q_arr > 0) & (q_arr <= max_allowed_ms)] if q_arr.size > 0 else np.array([])
+        p_f = p_arr[(p_arr > 0) & (p_arr <= max_allowed_ms)] if p_arr.size > 0 else np.array([])
+        h_f = h_arr[(h_arr > 0) & (h_arr <= max_allowed_ms)] if h_arr.size > 0 else np.array([])
+
+        qkd_means.append(np.mean(q_f) if q_f.size > 0 else 0)
+        pqc_means.append(np.mean(p_f) if p_f.size > 0 else 0)
+        hkdf_means.append(np.mean(h_f) if h_f.size > 0 else 0)
     
     ax1.bar(x, qkd_means, width, label='QKD Fetch (API ETSI)', color='#3498db')
     ax1.bar(x, pqc_means, width, bottom=qkd_means, label='PQC Gen (ML-KEM-768)', color='#e74c3c')
@@ -639,36 +703,11 @@ def plot_hybridization_overhead():
     
     ax1.set_ylabel('Latência Média (ms)')
     ax1.set_xlabel('Conexão VPN')
-    ax1.set_title('(a) Decomposição do Overhead de Hibridização')
+    ax1.set_title('Decomposição do Overhead de Hibridização')
     ax1.set_xticks(x)
     ax1.set_xticklabels(connections)
     ax1.legend(loc='upper left')
     ax1.grid(True, alpha=0.3, axis='y')
-    
-    # (b) Box Plot - Distribuição
-    ax2 = axes[1]
-    box_data = []
-    box_labels = []
-    colors_bp = []
-    color_map = {'QKD_FETCH': '#3498db', 'PQC_GEN': '#e74c3c', 'HKDF_MIX': '#2ecc71'}
-    
-    for conn in connections:
-        for event in ['QKD_FETCH', 'PQC_GEN', 'HKDF_MIX']:
-            if len(data[conn][event]) > 0:
-                box_data.append(data[conn][event])
-                box_labels.append(f'{conn[:5]}...\n{event.split("_")[0]}')
-                colors_bp.append(color_map[event])
-    
-    if box_data:
-        bp = ax2.boxplot(box_data, patch_artist=True)
-        for patch, color in zip(bp['boxes'], colors_bp):
-            patch.set_facecolor(color)
-            patch.set_alpha(0.7)
-        ax2.set_xticklabels(box_labels, rotation=45, ha='right', fontsize=8)
-    
-    ax2.set_ylabel('Latência (ms)')
-    ax2.set_title('(b) Distribuição por Operação')
-    ax2.grid(True, alpha=0.3, axis='y')
     
     plt.tight_layout()
     plt.savefig('fig_hybridization_overhead.png', dpi=300, bbox_inches='tight')

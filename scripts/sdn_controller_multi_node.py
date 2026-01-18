@@ -26,10 +26,10 @@ from hybrid_key_gen import mix_keys, hkdf_extract, hkdf_expand
 from qukaydee_client import QuKayDeeClient
 
 # --- CONFIGURAÇÕES ---
-AGENT_ALICE_URL = "http://192.168.100.10:5000"
-AGENT_BOB_URL   = "http://192.168.100.11:5000"
-AGENT_CAROL_URL = "http://192.168.100.12:5000"
-AGENT_DAVE_URL  = "http://192.168.100.13:5000"
+AGENT_ALICE_URL = "https://192.168.100.10:5000"
+AGENT_BOB_URL   = "https://192.168.100.11:5000"
+AGENT_CAROL_URL = "https://192.168.100.12:5000"
+AGENT_DAVE_URL  = "https://192.168.100.13:5000"
 
 AUTH_ALGO = "ML-DSA-65"
 PRIV_KEY_PATH = "/scripts/orchestrator_auth.key"
@@ -49,6 +49,11 @@ URL_KME_DAVE  = f"https://kme-4.acct-{ACCOUNT_ID}.etsi-qkd-api.qukaydee.com"
 
 CERT_DIR = "/scripts/certs"
 CA_CERT  = f"{CERT_DIR}/account-{ACCOUNT_ID}-server-ca-qukaydee-com.crt"
+_agent_ca_env = os.environ.get("AGENT_CA_BUNDLE", "false").strip().lower()
+if _agent_ca_env in ("false", "0", "no", "none", ""):  # Self-signed por padrão
+    AGENT_CA_BUNDLE = False
+else:
+    AGENT_CA_BUNDLE = os.environ.get("AGENT_CA_BUNDLE")
 
 CONNECTIONS = {
     'alice-bob': {
@@ -171,7 +176,13 @@ def send_encrypted_signed_request(url, endpoint, payload_dict, agent_kem_public_
             headers['X-KEM-Ciphertext'] = base64.b64encode(kem_ciphertext).decode('utf-8')
         
         
-        resp = requests.post(f"{url}/{endpoint}", data=encrypted_payload, headers=headers, timeout=HTTP_TIMEOUT)
+        resp = requests.post(
+            f"{url}/{endpoint}",
+            data=encrypted_payload,
+            headers=headers,
+            timeout=HTTP_TIMEOUT,
+            verify=AGENT_CA_BUNDLE
+        )
         
         if resp.status_code == 200:
             return True, resp.json()
@@ -192,7 +203,7 @@ AGENT_PUBLIC_KEYS = {}
 def register_agent_public_key(url):
     """Obtém a chave pública KEM do agente (se disponível)"""
     try:
-        resp = requests.get(f"{url}/public-key", timeout=5)
+        resp = requests.get(f"{url}/public-key", timeout=5, verify=AGENT_CA_BUNDLE)
         if resp.status_code == 200:
             data = resp.json()
             pk_b64 = data.get('kem_public_key')

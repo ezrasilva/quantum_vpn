@@ -24,7 +24,7 @@ fi
 # Valores: perfect, lan, wifi-good, wifi-medium, wifi-poor, 4g-good, 4g-medium, 4g-poor, satellite, 3g, congested
 NETWORK_PROFILE=${1:-"perfect"}
 
-# Número de iterações de teste (2 throughput + 2 video)
+# Número de iterações de teste (2 throughput + 2 video + 2 filetransfer)
 NUM_ITERATIONS=2
 
 # Calcula duração estimada real dos testes
@@ -44,7 +44,7 @@ check_time_remaining() {
 
 echo "=============================================="
 echo "Iniciando Benchmark Quantum VPN"
-echo "Iterações: $NUM_ITERATIONS (2 throughput + 2 video)"
+echo "Iterações: $NUM_ITERATIONS (2 throughput + 2 video + 2 filetransfer)"
 if [ $TIMEBOX -eq 1 ]; then
     echo "Modo: TIME-BOX (máximo $DURATION s, encerra ao atingir)"
 else
@@ -138,7 +138,7 @@ MONITOR_PID=$!
 
 # 3. Loop de Testes (5 Iterações)
 # Garante permissão de execução
-chmod +x scripts/run_throughput_test.sh scripts/run_video_simulation.sh
+chmod +x scripts/run_throughput_test.sh scripts/run_video_simulation.sh scripts/run_file_transfer_test.sh
 
 echo "[+] Iniciando bateria de testes ($NUM_ITERATIONS loops sequenciais)..."
 
@@ -179,6 +179,14 @@ for i in $(seq 1 $NUM_ITERATIONS); do
     ./scripts/run_video_simulation.sh "$VIDEO_LOG"
     if [ $? -ne 0 ]; then
         echo "[ERRO] Falha na simulação de vídeo (Iter $i)"
+    fi
+
+    # C. File Transfer (download HTTP real)
+    FILE_LOG="file_transfer_iter_${i}.json"
+    echo "[Iter $i] Rodando run_file_transfer_test.sh (Log: $FILE_LOG)..."
+    ./scripts/run_file_transfer_test.sh "$FILE_LOG" 200
+    if [ $? -ne 0 ]; then
+        echo "[ERRO] Falha no teste de transferência de arquivo (Iter $i)"
     fi
 
     ITER_END=$(date +%s)
@@ -237,6 +245,9 @@ if [ -f scripts/video_combined.json ]; then
 fi
 if [ -f scripts/video_combined_with_jitter.json ]; then
     cp -f scripts/video_combined_with_jitter.json "$METRICS_DIR/video_combined_with_jitter.json"
+fi
+if [ -f scripts/file_transfer_combined.json ]; then
+    cp -f scripts/file_transfer_combined.json "$METRICS_DIR/file_transfer_combined.json"
 fi
 
 echo ""

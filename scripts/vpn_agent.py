@@ -16,6 +16,8 @@ VICI_SOCKET = "/var/run/charon.vici"
 AUTH_ALGO = "ML-DSA-65"
 KEM_ALGO = "ML-KEM-768"
 PUB_KEY_PATH = "/scripts/orchestrator_auth.pub"
+TLS_CERT_PATH = "/scripts/certs/agent_cert.pem"
+TLS_KEY_PATH = "/scripts/certs/agent_key.pem"
 MAX_MESSAGE_AGE_SECONDS = 30
 
 logging.basicConfig(level=logging.INFO, format='[AGENT] %(asctime)s - %(message)s')
@@ -166,6 +168,24 @@ def get_vici_session():
         except: time.sleep(1)
     return None
 
+
+def resolve_tls_paths():
+    """Escolhe cert/key específicos do container (alice/bob/carol/dave) ou fallback genérico"""
+    cert_env = os.environ.get("TLS_CERT_PATH")
+    key_env = os.environ.get("TLS_KEY_PATH")
+    if cert_env and key_env:
+        return cert_env, key_env
+
+    hostname = socket.gethostname().lower()
+    base_dir = "/scripts/certs"
+    host_cert = os.path.join(base_dir, f"{hostname}_cert.pem")
+    host_key = os.path.join(base_dir, f"{hostname}_key.pem")
+
+    if os.path.exists(host_cert) and os.path.exists(host_key):
+        return host_cert, host_key
+
+    return TLS_CERT_PATH, TLS_KEY_PATH
+
 def initialize_vpn():
     session = get_vici_session()
     if not session: return False
@@ -240,4 +260,6 @@ def health():
 
 if __name__ == '__main__':
     if initialize_vpn():
-        app.run(host='0.0.0.0', port=5000)
+        cert_path, key_path = resolve_tls_paths()
+        logger.info(f"Iniciando HTTPS com cert={cert_path} key={key_path}")
+        app.run(host='0.0.0.0', port=5000, ssl_context=(cert_path, key_path))

@@ -21,6 +21,8 @@ RUN apt-get update && apt-get install -y \
     gcc \
     libssl-dev \
     ninja-build \
+    tcpdump \
+    tshark \
     && rm -rf /var/lib/apt/lists/*
 
 # 2. Compilar e instalar liboqs (Biblioteca C)
