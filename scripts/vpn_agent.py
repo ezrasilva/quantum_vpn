@@ -10,6 +10,7 @@ import os
 import json
 import sys
 from hashlib import sha256
+from collections import deque
 
 app = Flask(__name__)
 VICI_SOCKET = "/var/run/charon.vici"
@@ -24,9 +25,8 @@ logging.basicConfig(level=logging.INFO, format='[AGENT] %(asctime)s - %(message)
 logger = logging.getLogger("VPN-Agent")
 
 
-USED_NONCES = set()
 MAX_NONCE_CACHE = 10000
-
+USED_NONCES = deque(maxlen=MAX_NONCE_CACHE)
 
 try:
     with open(PUB_KEY_PATH, "rb") as f:
@@ -93,17 +93,15 @@ def check_replay_protection(payload_dict):
             return False
         
     
+       # Verificação corrigida
         if nonce in USED_NONCES:
-            logger.error(f"REPLAY ATTACK DETECTADO! Nonce já foi usado: {nonce[:16]}...")
+            logger.error(f"REPLAY ATTACK: Nonce duplicado {nonce[:8]}...")
             return False
         
-      
-        USED_NONCES.add(nonce)
+        # Adiciona no fim e remove automaticamente do início se atingir maxlen
+        USED_NONCES.append(nonce)
         
        
-        if len(USED_NONCES) > MAX_NONCE_CACHE:
-            USED_NONCES.clear()
-        
         return True
     except Exception as e:
         logger.error(f"Erro na verificação de replay: {e}")

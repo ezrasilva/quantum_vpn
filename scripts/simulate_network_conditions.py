@@ -20,6 +20,20 @@ NETWORK_PROFILES = {
         "loss": "0%",
         "bandwidth": None
     },
+    "wan-fiber": {
+        "name": "WAN Fibra (Internet Típica)",
+        "delay": "20ms",
+        "jitter": "5ms",
+        "loss": "0.05%",
+        "bandwidth": "300mbit"
+    },
+    "wan-intercontinental": {
+        "name": "WAN Intercontinental (EUA-Europa)",
+        "delay": "120ms",
+        "jitter": "10ms",
+        "loss": "0.1%",
+        "bandwidth": "100mbit"
+    },
     "lan": {
         "name": "LAN Típica",
         "delay": "1ms",

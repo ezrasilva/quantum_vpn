@@ -1,15 +1,20 @@
+version: '3.8'
+
 services:
   # --- VPN ALICE ---
   alice:
     build: .
     container_name: alice
     cap_add: [NET_ADMIN, SYS_MODULE]
+    environment:
+      - TZ=America/Sao_Paulo  # Correção de Timestamp
     networks:
       rede_transporte:
         ipv4_address: 192.168.100.10
     volumes:
       - ./alice/swanctl.conf:/etc/swanctl/swanctl.conf
       - ./scripts:/scripts
+      - /etc/localtime:/etc/localtime:ro  # Sincronização de Relógio com Host
     entrypoint: ["/entrypoint.sh"]
 
   # --- VPN BOB ---
@@ -17,12 +22,15 @@ services:
     build: .
     container_name: bob
     cap_add: [NET_ADMIN, SYS_MODULE]
+    environment:
+      - TZ=America/Sao_Paulo  # Correção de Timestamp
     networks:
       rede_transporte:
         ipv4_address: 192.168.100.11
     volumes:
       - ./bob/swanctl.conf:/etc/swanctl/swanctl.conf
       - ./scripts:/scripts
+      - /etc/localtime:/etc/localtime:ro  # Sincronização de Relógio com Host
     entrypoint: ["/entrypoint.sh"]
 
   # --- VPN CAROL ---
@@ -30,12 +38,15 @@ services:
     build: .
     container_name: carol
     cap_add: [NET_ADMIN, SYS_MODULE]
+    environment:
+      - TZ=America/Sao_Paulo  # Correção de Timestamp
     networks:
       rede_transporte:
         ipv4_address: 192.168.100.12
     volumes:
       - ./carol/swanctl.conf:/etc/swanctl/swanctl.conf
       - ./scripts:/scripts
+      - /etc/localtime:/etc/localtime:ro  # Sincronização de Relógio com Host
     entrypoint: ["/entrypoint.sh"]
 
   # --- VPN DAVE ---
@@ -43,18 +54,23 @@ services:
     build: .
     container_name: dave
     cap_add: [NET_ADMIN, SYS_MODULE]
+    environment:
+      - TZ=America/Sao_Paulo  # Correção de Timestamp
     networks:
       rede_transporte:
         ipv4_address: 192.168.100.13
     volumes:
       - ./dave/swanctl.conf:/etc/swanctl/swanctl.conf
       - ./scripts:/scripts
+      - /etc/localtime:/etc/localtime:ro  # Sincronização de Relógio com Host
     entrypoint: ["/entrypoint.sh"]
 
   # --- ORQUESTRADOR ---
   orchestrator:
     build: .  
     container_name: orchestrator
+    environment:
+      - TZ=America/Sao_Paulo  # Correção de Timestamp
     networks:
       vpc_qkd:
         ipv4_address: 10.5.0.99
@@ -62,8 +78,8 @@ services:
         ipv4_address: 192.168.100.40
     volumes:
       - ./scripts:/scripts
+      - /etc/localtime:/etc/localtime:ro  # Sincronização de Relógio com Host
     entrypoint: ["python3", "-u", "/scripts/sdn_controller_multi_node.py"]
-
 
 networks:
   vpc_qkd:
@@ -79,4 +95,3 @@ networks:
     ipam:
       config:
         - subnet: 192.168.100.0/24
- 
