@@ -1,9 +1,9 @@
 #!/bin/bash
 set -e
 
-echo "[BOOT] Configurando latência de rede..."
+#echo "[BOOT] Configurando latência de rede..."
 # O "|| true" impede que o script pare se o comando falhar (comum em containers sem privilégios totais)
-tc qdisc add dev eth0 root netem delay 50ms || echo "Aviso: Não foi possível aplicar NetEm (falta --cap-add=NET_ADMIN?)"
+#tc qdisc add dev eth0 root netem delay 50ms || echo "Aviso: Não foi possível aplicar NetEm (falta --cap-add=NET_ADMIN?)"
 
 echo "[BOOT] Iniciando StrongSwan Charon..."
 # Iniciamos o Charon em background, mas forçamos logs para stdout para debugging

@@ -11,3 +11,4 @@ scripts/__pycache__/hybrid_key_gen.cpython-310.pyc
 scripts/__pycache__/hybrid_key_gen.cpython-310.pyc
 /venv
 **/__pycache__/
+*.pdf
